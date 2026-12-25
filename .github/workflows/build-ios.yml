@@ -1,0 +1,90 @@
+name: Build My Life Planner iOS (IPA)
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-ios.yml"
+      - "project.part*.b64"
+
+jobs:
+  build-ios:
+    runs-on: macos-14
+    steps:
+      - name: Ambil kode
+        uses: actions/checkout@v4
+
+      - name: Buka paket proyek
+        run: |
+          cat project.part*.b64 | base64 -d > project.zip
+          mkdir -p app-src
+          unzip -o project.zip -d app-src
+          ls app-src
+
+      - name: Kembalikan gambar ikon dan splash
+        working-directory: app-src
+        run: |
+          python3 - << 'PYEOF'
+          import base64, glob, os
+          for b64 in glob.glob("**/*.png.b64", recursive=True):
+              target = b64[:-4]
+              os.makedirs(os.path.dirname(target), exist_ok=True)
+              open(target, "wb").write(base64.b64decode(open(b64).read()))
+              print("decoded", target)
+          splash = "ios/App/App/Assets.xcassets/Splash.imageset/splash-2732x2732.png"
+          data = open(splash, "rb").read()
+          for suffix in ["-1", "-2"]:
+              open(splash.replace(".png", suffix + ".png"), "wb").write(data)
+          PYEOF
+
+      - name: Siapkan Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Instal dependensi
+        working-directory: app-src
+        run: npm install
+
+      - name: Sinkronkan web ke proyek iOS (termasuk pod install)
+        working-directory: app-src
+        run: npx cap sync ios
+
+      - name: Build aplikasi iOS (tanpa tanda tangan)
+        working-directory: app-src
+        run: |
+          xcodebuild \
+            -workspace ios/App/App.xcworkspace \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+              build
+
+      - name: Bungkus jadi file IPA
+        working-directory: app-src
+        run: |
+          mkdir -p Payload
+          cp -r "build/Build/Products/Release-iphoneos/App.app" Payload/
+          zip -r "My Life Planner v2.ipa" Payload
+          ls -lh "My Life Planner v2.ipa"
+
+      - name: Unggah hasil IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: My-Life-Planner-v2-IPA
+          path: "app-src/My Life Planner v2.ipa"
+
+      - name: Terbitkan IPA ke Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v2.0 >/dev/null 2>&1 || gh release create v2.0 --title "My Life Planner v2.0 (iOS)" --notes "File IPA My Life Planner v2.0 untuk iPhone. Instal dengan AltStore atau Sideloadly memakai Apple ID sendiri."
+          gh release upload v2.0 "app-src/My Life Planner v2.ipa" --clobber
